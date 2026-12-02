@@ -797,7 +797,7 @@ class ReviewPage:
         return metadata_html + warning
 
     def task_progress(self, change: Change) -> str:
-        """从 tasks.md 计算完成度；任务进度不代表已经同步。"""
+        """从 tasks.md 计算完成度并渲染每项任务的复选框状态。"""
 
         try:
             tasks = parse_tasks_file(change.path / "tasks.md")
@@ -808,10 +808,11 @@ class ReviewPage:
         done = sum(task.done for task in tasks)
         total = len(tasks)
         percent = done * 100 // total
+        # 方框只展示状态，供读屏使用的文字保留在任务描述里。
         rows = "".join(
-            f'<li><span class="task-state{" complete" if task.done else ""}">'
-            f"{'已完成' if task.done else '待完成'}</span> "
-            f"<span><code>{escape(task.number)}</code> {escape(task.text)}</span></li>"
+            f'<li><span class="task-state{" complete" if task.done else ""}" aria-hidden="true"></span>'
+            f'<span><span class="visually-hidden">{"已完成" if task.done else "待完成"} </span>'
+            f"<code>{escape(task.number)}</code> {escape(task.text)}</span></li>"
             for task in tasks
         )
         return (
@@ -1222,7 +1223,7 @@ def link(
 
 
 def change_item(change: Change, selected: bool, cutoff: str) -> str:
-    """渲染 change 条目：链接负责导航，徽章按钮负责调整优先级。
+    """渲染带类型标签的 change 条目，徽章按钮独立调整优先级。
 
     徽章从链接内部拆出来，既能用 Tab 聚焦，也避免交互元素嵌套在 `<a>` 里。
     已归档的 change 只显示不可点击的标记，保持“归档即冻结”的现有语义。
@@ -1249,7 +1250,8 @@ def change_item(change: Change, selected: bool, cutoff: str) -> str:
     return (
         f'<li class="change-item" data-change-item="{escape(change.id)}" '
         f'data-change-status="{escape(change.status)}">{badge}'
-        f'<a class="change-link" href="/?{url}"{current}>{escape(change.id)}</a></li>'
+        f'<a class="change-link" href="/?{url}"{current}>{escape(change.id)}'
+        f' <span class="change-kind">{escape(change.kind)}</span></a></li>'
     )
 
 

@@ -195,6 +195,8 @@ def test_review_shows_task_progress_without_conflating_sync(tmp_path: Path) -> N
     _, pending = page.render({"change": [example]})
     assert 'value="1" max="2">50%</progress>' in pending
     assert "已完成 1 / 2 · 50%" in pending and "待完成" in pending
+    assert pending.count('class="task-state complete" aria-hidden="true"') == 1
+    assert pending.count('class="task-state" aria-hidden="true"') == 1
     assert '<section class="change-description"><h3>变更说明</h3>' in pending
     assert '<section class="task-progress">' in pending
     assert "<h1>显示恢复申请处理进度</h1>" not in pending
