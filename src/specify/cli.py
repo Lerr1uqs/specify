@@ -27,6 +27,7 @@ from .index import SpecIndex, build_index
 from .io import move_to_trash
 from .models import CHANGE_PRIORITIES, DEFAULT_CHANGE_PRIORITY, Issue
 from .parse.spec import parse_spec_file
+from .parse.tasks import complete_task
 from .paths import RepoPaths, find_change, validate_id
 from .priority import set_change_priority
 from .scaffold import create_change, create_spec, initialize, process_change
@@ -372,6 +373,22 @@ def change_verify(context: click.Context, change_id: str) -> None:
         CommandOutput.fail(context, error)
 
 
+@change_group.command("complete")
+@click.argument("change_id")
+@click.argument("task_number")
+@click.pass_context
+def change_complete(context: click.Context, change_id: str, task_number: str) -> None:
+    """按编号勾选 processing change 的一项任务。"""
+
+    try:
+        change = find_change(project_paths(context), change_id)
+        updated = complete_task(change, task_number)
+        state = "已勾选" if updated else "已完成"
+        CommandOutput.emit(context, f"{change_id} 的任务 {task_number} {state}")
+    except SpecifyError as error:
+        CommandOutput.fail(context, error)
+
+
 @change_group.command("implement")
 @click.argument("change_id")
 @click.pass_context
@@ -610,7 +627,7 @@ def status_command(context: click.Context, human: bool) -> None:
 @main.command("web")
 @click.pass_context
 def web_command(context: click.Context) -> None:
-    """在浏览器中只读 review 当前 Spec 和 Change 差异。"""
+    """在浏览器中审阅 Spec 和 Change，并调整 Change 优先级。"""
 
     try:
         if context.obj["json"]:

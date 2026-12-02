@@ -78,6 +78,16 @@ Web Review 只监听本机，除调整优先级外不写入项目。优先级按
 
 需要自动复核页面交互时，运行 `uv run --with playwright python scripts/check_web_priority.py`。脚本会复制示例项目并启动临时 Review 服务，用系统 Chromium（或 `CHROMIUM` 指定的浏览器）验证徽章点击、右键菜单、键盘操作、筛选跳转与失败弹窗，截图写入临时目录。
 
+浏览器交互源码位于 `web/src/`，由 npm 管理 TypeScript 编译。开发前端时在仓库根目录运行以下命令。
+
+```bash
+npm --prefix web ci
+npm --prefix web run check
+npm --prefix web run build
+```
+
+用 `npm --prefix web run dev` 持续编译，浏览器刷新后加载新代码。生成的脚本随 Python 包发布。安装后用 `specify web` 启动本地服务即可，Node.js 和 npm 只用于开发和构建前端。
+
 ## 创建和编写 spec
 
 首次进入项目的 `spec/` 时先读 `spec/AGENTS.md`，再用 `spec/spec-index.md` 定位相关 Spec。配置中的每个 `specTypes` 可以通过 `template` 指定写作模板。默认提供 `requirement`、`capability`、`component`、`scenario`、`architecture`、`rule` 和 `test` 类型。
@@ -153,7 +163,13 @@ specify change baseline add-password-login
 specify change verify add-password-login
 ```
 
-实现并完成 tasks 后，将 change 标记为 implemented，再同步到正式 spec，最后归档：
+每完成一项任务，用 `specify change complete <change-id> <任务编号>` 勾选 `tasks.md` 中的对应项。
+
+```bash
+specify change complete add-password-login 1.1
+```
+
+所有任务完成后，将 change 标记为 implemented，再同步到正式 spec，最后归档：
 
 ```bash
 specify change implement add-password-login

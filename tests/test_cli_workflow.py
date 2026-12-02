@@ -123,6 +123,43 @@ def complete_tasks(change_dir: Path) -> None:
     )
 
 
+def test_change_complete_marks_only_the_exact_task(tmp_path: Path) -> None:
+    """单项勾选保留原文，重复勾选和错误请求不改动文件。"""
+
+    runner = CliRunner()
+    initialize(runner, tmp_path)
+
+    def run(*args: str) -> Result:
+        """在测试项目中执行 change 子命令。"""
+
+        return invoke(runner, tmp_path, "change", *args)
+
+    assert run("create", "feat", "update-tasks").exit_code == 0
+    assert run("complete", "update-tasks", "1.1").exit_code == 1
+    assert run("process", "update-tasks", "--no-spec-impact", "仅改实现").exit_code == 0
+    tasks = tmp_path / "spec/changes/processing/feat/update-tasks/tasks.md"
+    source = b"# tasks\r\n\r\n## 1. Work\r\n\r\n- [ ] 1.10 Another task\r\n  - [ ] 1.1 Target"
+    tasks.write_bytes(source)
+
+    # 编号完全匹配，保留缩进、换行和其他任务状态。
+    missing = run("complete", "update-tasks", "1.2")
+    assert missing.exit_code == 1 and "找不到任务编号" in missing.output
+    assert tasks.read_bytes() == source
+    completed = run("complete", "update-tasks", "1.1")
+    assert completed.exit_code == 0 and "已勾选" in completed.output
+    assert tasks.read_bytes() == source.replace(b"[ ] 1.1 Target", b"[x] 1.1 Target")
+    timestamp = tasks.stat().st_mtime_ns
+    repeated = run("complete", "update-tasks", "1.1")
+    assert repeated.exit_code == 0 and "已完成" in repeated.output
+    assert tasks.stat().st_mtime_ns == timestamp
+
+    # 全部勾选后仍由 implement 负责状态迁移。
+    assert run("implement", "update-tasks").exit_code == 1
+    assert run("complete", "update-tasks", "1.10").exit_code == 0
+    assert tasks.is_file()
+    assert run("implement", "update-tasks").exit_code == 0
+
+
 def test_list_switches_between_change_progress_and_formal_specs(
     tmp_path: Path,
 ) -> None:

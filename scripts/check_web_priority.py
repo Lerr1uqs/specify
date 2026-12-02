@@ -52,6 +52,21 @@ try:
         errors: list[str] = []
         page.on("pageerror", lambda error: errors.append(str(error)))
 
+        # 用相同项目和视口记录三个视图，供前端迁移前后逐像素比较。
+        for name, query, ready in (
+            (
+                "layout-change",
+                "?change=show-recovery-delivery-state",
+                "[data-change-priority]",
+            ),
+            ("layout-spec", "?spec=scenario%3Aaccount-recovery", "#review"),
+            ("layout-graph", "?graph=", ".spec-graph-node"),
+        ):
+            page.goto(f"{base}/{query}")
+            expect(page.locator(ready).first).to_be_visible()
+            page.evaluate("document.fonts.ready")
+            page.screenshot(path=str(shots / f"{name}.png"))
+
         # 1. 徽章点击打开菜单，当前档位被标记
         page.goto(f"{base}/?change=show-recovery-delivery-state")
         badge(page, "show-recovery-delivery-state").click()
@@ -213,6 +228,38 @@ try:
         assert box["x"] >= 0 and box["x"] + box["width"] <= viewport["width"]
         assert box["y"] >= 0 and box["y"] + box["height"] <= viewport["height"]
         print("12 菜单保持在视口内: ok")
+
+        # 项目文件变化时，打开的菜单仍应接受鼠标点击。
+        page.goto(f"{base}/?change=preview-audit-export")
+        badge(page, "preview-audit-export").click()
+        expect(menu(page)).to_be_visible()
+        change_body = change_dir / "proposed/feat/preview-audit-export/change.md"
+        with change_body.open("a", encoding="utf-8") as handle:
+            handle.write("\n浏览器测试触发项目刷新。\n")
+        page.wait_for_timeout(1800)
+        expect(menu(page)).to_be_visible()
+        option(page, "P3").click()
+        expect(badge(page, "preview-audit-export")).to_have_attribute(
+            "data-priority", "P3"
+        )
+        assert meta("proposed", "feat", "preview-audit-export")["priority"] == "P3"
+        print("13 文件更新不会中断鼠标选择: ok")
+
+        # 浏览器禁止页面存储时，也能打开菜单并写入优先级。
+        page.add_init_script("""
+            Object.defineProperty(window, "sessionStorage", {
+                get() { throw new DOMException("Storage blocked", "SecurityError"); },
+            });
+        """)
+        page.goto(f"{base}/?change=preview-audit-export")
+        badge(page, "preview-audit-export").click()
+        option(page, "P2").click()
+        expect(badge(page, "preview-audit-export")).to_have_attribute(
+            "data-priority", "P2"
+        )
+        assert meta("proposed", "feat", "preview-audit-export")["priority"] == "P2"
+        assert not errors, errors
+        print("14 存储禁用时仍可用鼠标修改优先级: ok")
 
         browser.close()
 finally:
