@@ -1,20 +1,66 @@
-"""验证 Review 页的差异来源、只读行为与 CLI 入口。"""
+"""验证 Review 页的差异来源、优先级写入口与 CLI 入口。"""
 
 import re
+from collections.abc import Iterator
+from contextlib import contextmanager
 from html import unescape
 from http import HTTPStatus
-from json import loads
+from http.client import HTTPConnection
+from json import dumps, loads
 from pathlib import Path
 from shutil import copytree
+from threading import Thread
 
 from click.testing import CliRunner
 from pytest import MonkeyPatch
 
 from specify.cli import main
+from specify.config import load_yaml
 from specify.paths import RepoPaths
-from specify.web import ReviewPage
+from specify.web import ReviewPage, ReviewServer
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "example_specs"
+
+
+@contextmanager
+def running_review(root: Path) -> Iterator[int]:
+    """在临时端口启动真实 Review 服务，让用例覆盖 HTTP 层而不是只测渲染。"""
+
+    server = ReviewServer(RepoPaths(root))
+    thread = Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        yield server.server_port
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def http_request(
+    port: int,
+    method: str,
+    path: str,
+    body: object | str | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, dict[str, str], str]:
+    """用标准库 HTTP 客户端发请求，返回状态、响应头和正文。"""
+
+    payload = (
+        dumps(body).encode()
+        if isinstance(body, dict)
+        else (body.encode() if isinstance(body, str) else None)
+    )
+    request_headers = dict(headers or {})
+    if payload is not None:
+        request_headers.setdefault("Content-Type", "application/json")
+    connection = HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        connection.request(method, path, body=payload, headers=request_headers)
+        response = connection.getresponse()
+        return response.status, dict(response.getheaders()), response.read().decode()
+    finally:
+        connection.close()
 
 
 def test_review_links_contracts_and_shows_global_graph() -> None:
@@ -104,8 +150,8 @@ def test_review_sorts_and_filters_change_priorities(tmp_path: Path) -> None:
     assert sidebar.index("show-recovery-delivery-state") < sidebar.index(
         "extend-audit-retention-to-60-days"
     )
-    assert 'class="priority-badge p0">P0' in sidebar
-    assert 'class="priority-badge p4">P4' in sidebar
+    assert 'data-priority="P0"' in sidebar
+    assert 'data-priority="P4"' in sidebar
 
     status, filtered = page.render(
         {"change": ["extend-audit-retention-to-90-days"], "priority": ["P2"]}
@@ -234,7 +280,7 @@ def test_review_shows_receipt_lifecycle() -> None:
 
 
 def test_review_marks_stale_baselines_and_never_writes(tmp_path: Path) -> None:
-    """刷新读取人工修改，标出过期基线且不会执行仓库 Markdown 中的 HTML。"""
+    """刷新读取人工修改，标出过期基线且 GET 渲染不会执行或写入文件。"""
 
     copytree(EXAMPLE / "spec", tmp_path / "spec")
     path = tmp_path / "spec/specs/capability/account-recovery/spec.md"
@@ -463,3 +509,195 @@ def test_web_command_and_unknown_reference(monkeypatch: MonkeyPatch) -> None:
     assert result.exit_code == 0, result.output
     status, page = ReviewPage(RepoPaths(EXAMPLE)).render({"spec": ["../<script>"]})
     assert status == HTTPStatus.NOT_FOUND and "../&lt;script&gt;" in page
+
+
+def test_review_renders_priority_entry_points() -> None:
+    """左栏徽章是按钮，归档 change 不提供写入口，其他视图没有菜单。"""
+
+    page = ReviewPage(RepoPaths(EXAMPLE))
+    _, changes = page.render({"change": ["show-recovery-delivery-state"]})
+    assert 'data-change-item="show-recovery-delivery-state"' in changes
+    assert 'data-change-priority="show-recovery-delivery-state"' in changes
+    assert 'data-priority="P0"' in changes
+    assert 'aria-haspopup="menu"' in changes
+    assert "data-priority-menu" in changes
+    assert 'data-priority-option="P4"' in changes
+    assert "data-action-error" in changes
+
+    _, archived = page.render({"change": ["reorganize-auth-files"]})
+    assert 'data-change-item="reorganize-auth-files"' in archived
+    assert 'data-change-priority="reorganize-auth-files"' not in archived
+    assert "已归档，优先级" in archived
+
+    _, specs = page.render({"spec": ["capability:account-recovery"]})
+    assert "data-priority-menu" not in specs
+    assert "data-action-error" not in specs
+
+
+def test_web_adjusts_priority_over_http(tmp_path: Path) -> None:
+    """HTTP 写入口改写优先级与更新时间，同值请求不重复写文件。"""
+
+    copytree(EXAMPLE / "spec", tmp_path / "spec")
+    target = (
+        tmp_path
+        / "spec/changes/processing/feat/show-recovery-delivery-state/meta-data.yaml"
+    )
+    assert load_yaml(target)["priority"] == "P0"
+
+    with running_review(tmp_path) as port:
+        status, _, body = http_request(
+            port,
+            "POST",
+            "/change/priority",
+            {"change": "show-recovery-delivery-state", "priority": "P1"},
+        )
+        assert status == HTTPStatus.NO_CONTENT and body == ""
+        written = target.read_bytes()
+        assert load_yaml(target)["priority"] == "P1"
+
+        # 重复提交同一档位返回成功，但不改写文件。
+        status, _, body = http_request(
+            port,
+            "POST",
+            "/change/priority",
+            {"change": "show-recovery-delivery-state", "priority": "P1"},
+        )
+        assert status == HTTPStatus.NO_CONTENT and body == ""
+        assert target.read_bytes() == written
+
+        # 重新渲染的页面按新档位展示，排序与筛选读的是同一份元数据。
+        status, _, page = http_request(
+            port, "GET", "/?change=show-recovery-delivery-state"
+        )
+        assert status == HTTPStatus.OK
+        assert 'data-priority="P1"' in page
+
+
+def test_web_rejects_priority_writes_over_http(tmp_path: Path) -> None:
+    """已归档、未知 change、非法档位和非 JSON 请求各自返回可读错误。"""
+
+    copytree(EXAMPLE / "spec", tmp_path / "spec")
+    with running_review(tmp_path) as port:
+        archived = http_request(
+            port,
+            "POST",
+            "/change/priority",
+            {"change": "reorganize-auth-files", "priority": "P1"},
+        )
+        assert archived[0] == HTTPStatus.CONFLICT
+        assert "已归档" in loads(archived[2])["error"]
+
+        missing = http_request(
+            port,
+            "POST",
+            "/change/priority",
+            {"change": "not-a-change", "priority": "P1"},
+        )
+        assert missing[0] == HTTPStatus.NOT_FOUND
+        assert "找不到 change" in loads(missing[2])["error"]
+
+        invalid = http_request(
+            port,
+            "POST",
+            "/change/priority",
+            {"change": "show-recovery-delivery-state", "priority": "P9"},
+        )
+        assert invalid[0] == HTTPStatus.BAD_REQUEST
+        assert "priority 必须是" in loads(invalid[2])["error"]
+
+        wrong_type = http_request(
+            port,
+            "POST",
+            "/change/priority",
+            "change=show-recovery-delivery-state&priority=P1",
+            {"Content-Type": "application/x-www-form-urlencoded"},
+        )
+        assert wrong_type[0] == HTTPStatus.UNSUPPORTED_MEDIA_TYPE
+        assert "application/json" in loads(wrong_type[2])["error"]
+
+        foreign_host = http_request(
+            port,
+            "POST",
+            "/change/priority",
+            {"change": "show-recovery-delivery-state", "priority": "P1"},
+            {"Host": "evil.example"},
+        )
+        assert foreign_host[0] == HTTPStatus.FORBIDDEN
+
+        wrong_method = http_request(port, "GET", "/change/priority")
+        assert wrong_method[0] == HTTPStatus.METHOD_NOT_ALLOWED
+        assert wrong_method[1]["Allow"] == "POST"
+
+        unknown_route = http_request(port, "POST", "/nope", {"change": "x"})
+        assert unknown_route[0] == HTTPStatus.NOT_FOUND
+
+    # 所有被拒绝的请求都没有改动元数据。
+    assert (
+        load_yaml(
+            tmp_path
+            / "spec/changes/processing/feat/show-recovery-delivery-state/meta-data.yaml"
+        )["priority"]
+        == "P0"
+    )
+    assert (
+        load_yaml(
+            next((tmp_path / "spec/changes/archived/refactor").glob("*/meta-data.yaml"))
+        ).get("priority", "P2")
+        == "P2"
+    )
+
+
+def test_web_get_requests_never_write(tmp_path: Path) -> None:
+    """页面、版本探测和静态资源都只读，写入口只接受 POST。"""
+
+    copytree(EXAMPLE / "spec", tmp_path / "spec")
+    before = {file: file.read_bytes() for file in tmp_path.rglob("*") if file.is_file()}
+    with running_review(tmp_path) as port:
+        for path in ("/", "/?change=show-recovery-delivery-state", "/revision"):
+            status, _, _ = http_request(port, "GET", path)
+            assert status == HTTPStatus.OK
+        status, headers, script = http_request(port, "GET", "/review.js")
+        assert status == HTTPStatus.OK
+        assert "text/javascript" in headers["Content-Type"]
+        assert "PriorityEditor" in script
+    assert {
+        file: file.read_bytes() for file in tmp_path.rglob("*") if file.is_file()
+    } == before
+
+
+def test_priority_service_skips_unchanged_and_guards_archive(tmp_path: Path) -> None:
+    """服务函数复用 CLI 语义：同值不写、归档拒绝、未知 change 可区分。"""
+
+    from specify.errors import SpecifyError
+    from specify.priority import ArchivedChange, ChangeNotFound, set_change_priority
+
+    copytree(EXAMPLE / "spec", tmp_path / "spec")
+    paths = RepoPaths(tmp_path)
+    target = (
+        tmp_path
+        / "spec/changes/processing/feat/show-recovery-delivery-state/meta-data.yaml"
+    )
+    assert set_change_priority(paths, "show-recovery-delivery-state", "P0") is False
+    assert set_change_priority(paths, "show-recovery-delivery-state", "P3") is True
+    assert load_yaml(target)["priority"] == "P3"
+
+    try:
+        set_change_priority(paths, "reorganize-auth-files", "P1")
+    except ArchivedChange as error:
+        assert "已归档" in str(error)
+    else:
+        raise AssertionError("归档 change 不应接受优先级调整")
+
+    try:
+        set_change_priority(paths, "not-a-change", "P1")
+    except ChangeNotFound as error:
+        assert "找不到 change" in str(error)
+    else:
+        raise AssertionError("未知 change 应报告不存在")
+
+    try:
+        set_change_priority(paths, "show-recovery-delivery-state", "P9")
+    except SpecifyError as error:
+        assert "priority 必须是" in str(error)
+    else:
+        raise AssertionError("非法档位应被拒绝")

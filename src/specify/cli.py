@@ -28,6 +28,7 @@ from .io import move_to_trash
 from .models import CHANGE_PRIORITIES, DEFAULT_CHANGE_PRIORITY, Issue
 from .parse.spec import parse_spec_file
 from .paths import RepoPaths, find_change, validate_id
+from .priority import set_change_priority
 from .scaffold import create_change, create_spec, initialize, process_change
 from .spec_metadata import SpecMetadata
 from .status import ChangeHandoff, HumanStatus, ProjectStatus
@@ -288,19 +289,9 @@ def change_priority(context: click.Context, change_id: str, priority: str) -> No
     """调整未归档 change 的优先级。"""
 
     try:
-        change = find_change(project_paths(context), change_id)
-        if change.status == "archived":
-            raise SpecifyError("已归档的 change 不能调整优先级")
-
-        # 优先级属于排期元数据，调整时无需重新校验可能已经过期的 delta。
-        metadata = read_metadata(change)
-        if metadata.get("priority") != priority:
-            metadata["priority"] = priority
-            metadata["updatedAt"] = (
-                datetime.now().astimezone().isoformat(timespec="seconds")
-            )
-            dump_yaml(change.path / "meta-data.yaml", metadata)
-        CommandOutput.emit(context, f"{change.id} 的优先级为 {priority}")
+        # 写入规则集中在 priority 模块，Web Review 与 CLI 保持同一套校验。
+        set_change_priority(project_paths(context), change_id, priority)
+        CommandOutput.emit(context, f"{change_id} 的优先级为 {priority}")
     except SpecifyError as error:
         CommandOutput.fail(context, error)
 

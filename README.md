@@ -67,14 +67,16 @@ uv run specify --root example_specs web
 - **图表**：Contract 正文中语言标记为 `pele` 或 `mermaid` 的代码围栏会渲染为 [Pele](https://pele.run) 图表，源码保留在「查看图表源码」中。Pele 以 MIT 许可证内置，不依赖外部 CDN。
 - **Changes**：左侧 Change 通过曲线连到右侧各个 Spec；每个 Spec 用树形折线展开到 Contract。点击 Contract 查看逐行 diff，或用「展开全部」查看当前 Change 的所有差异。点击 Spec 名称可在修改列表旁边打开正式正文，此时 Change 根节点和连线让出空间，收起正文即可恢复影响树。
 - **待拆解需求**：`proposed` 详情在可滚动的正文框中渲染 `change.md`。进入 `processing` 后可以查看任务进度、影响范围和 diff。
-- **优先级**：左栏在各状态分组内按 P0 到 P4 排序，同级保留原顺序。选择「P2 及以上」可查看 P0、P1 和 P2。色块随档位依次使用红、蓝、紫、绿、黄。
+- **优先级**：左栏在各状态分组内按 P0 到 P4 排序，同级保留原顺序。选择「P2 及以上」可查看 P0、P1 和 P2。色块随档位依次使用红、蓝、紫、绿、黄。点击条目上的档位徽章，或右键条目，可以直接调整优先级；已归档的 Change 只显示不可点击的档位标记。调整失败时页面用弹窗给出原因，并保留当前阅读位置。
 - **时间与任务进度**：Change 标题下方显示已有的创建、更新、同步和归档时间，保留原始时区。任务进度与变更说明一同展示，可直接查看完成数、总数和任务清单。
 - **差异来源**：未同步的 change 按捕获的基线正文预览。已同步的 change 比较当次同步前后的历史快照。当草稿基线或同步结果落后于当前 Contract 时，标题栏会标出「已落后当前 Spec」。缺少匹配的历史正文时，页面显示 delta 声明。
 - **查看当前正文**：基线过期时，点击提示中的 Contract 引用，弹窗会显示当前正式 Contract 的标题与正文。逐行 diff 保留在变更详情中。
 
-Web Review 以只读方式监听本机。保存 Markdown 后，前台页面会自动更新并恢复展开项和阅读位置。在启动命令的终端按 `Ctrl+C` 停止。
+Web Review 只监听本机，除调整优先级外不写入项目。优先级按“后写覆盖先写”处理，不做并发引用版本校验。保存 Markdown 后，前台页面会自动更新并恢复展开项和阅读位置。在启动命令的终端按 `Ctrl+C` 停止。
 
 在示例项目的 **Changes** 中打开 `extend-audit-retention-to-60-days`，展开「恢复审计留存周期」，可同时查看提案的 30 → 60 天 diff 和当前正式规范的 90 天正文。更多用例见 [示例项目 README](example_specs/README.md)。
+
+需要自动复核页面交互时，运行 `uv run --with playwright python scripts/check_web_priority.py`。脚本会复制示例项目并启动临时 Review 服务，用系统 Chromium（或 `CHROMIUM` 指定的浏览器）验证徽章点击、右键菜单、键盘操作、筛选跳转与失败弹窗，截图写入临时目录。
 
 ## 创建和编写 spec
 
@@ -126,7 +128,7 @@ specify change create feat add-password-login --priority P1
 specify change priority add-password-login P0
 ```
 
-归档后优先级固定。调整未归档 Change 的优先级只更新元数据和更新时间。
+归档后优先级固定。调整未归档 Change 的优先级只更新元数据和更新时间。`specify web` 的优先级徽章和右键菜单使用同一套规则。
 
 **后续计划**：支持在项目配置中定义有序档位和默认值，让团队可以把 `P00` 排在 `P0` 之前。CLI 校验、Web 排序和筛选届时共用同一套档位配置。当前内置档位为 `P0` 到 `P4`。
 

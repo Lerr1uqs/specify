@@ -266,15 +266,77 @@ mark.is-current-hit { color: #3f2f00; background: #ffd166; outline: 2px solid #b
   transform: rotate(-45deg);
   content: "";
 }
-.sidebar .change-link { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; }
+.sidebar .change-item { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: 8px; }
 .priority-badge {
   min-width: 2.4em;
   margin-top: 2px;
   padding: 0 4px;
+  border: 0;
   border-radius: 4px;
+  font-family: inherit;
   font-size: 0.78rem;
   font-weight: 700;
+  line-height: 1.5;
   text-align: center;
+}
+button.priority-badge { cursor: pointer; }
+button.priority-badge:hover { filter: brightness(0.94); }
+button.priority-badge[aria-expanded="true"] { outline: 2px solid currentColor; outline-offset: 1px; }
+/* 优先级菜单按光标或徽章位置定位，页面内只有一份。 */
+.priority-menu {
+  position: fixed;
+  z-index: 6;
+  min-width: 8.5rem;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  box-shadow: 0 6px 18px rgb(23 38 58 / 13%);
+}
+.priority-menu[hidden] { display: none; }
+.priority-menu-title { margin: 2px 6px 6px; color: var(--muted); font-size: 0.78rem; }
+.priority-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 4px 8px;
+  border: 0;
+  border-radius: 5px;
+  color: var(--ink);
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.priority-menu button:hover { background: #eef3f8; }
+.priority-menu button[aria-checked="true"] { background: #e6f1ee; font-weight: 600; }
+.priority-menu button[aria-checked="true"]::after {
+  margin-left: auto;
+  color: var(--accent);
+  font-size: 0.72rem;
+  content: "当前";
+}
+/* 写入被拒绝时的弹窗：保持页面状态，只告知原因。 */
+.action-dialog {
+  box-sizing: border-box;
+  width: min(26rem, calc(100% - 32px));
+  padding: 18px 22px;
+  border: 1px solid #d9b3b3;
+  border-radius: 12px;
+  color: var(--ink);
+}
+.action-dialog::backdrop { background: rgb(23 38 58 / 48%); }
+.action-dialog h3 { margin: 0 0 8px; color: #892835; }
+.action-dialog p { margin: 0 0 16px; overflow-wrap: anywhere; }
+.action-close {
+  padding: 4px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--ink);
+  background: #f2f6f8;
+  font: inherit;
+  cursor: pointer;
 }
 .priority-badge.p0 { color: #892835; background: #fbe4e6; }
 .priority-badge.p1 { color: #214e79; background: #e1eefc; }

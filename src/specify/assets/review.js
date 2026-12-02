@@ -394,11 +394,10 @@ class ReviewRefresh {
   /** @param {string} revision 初次生成页面时的项目版本。 */
   constructor(revision) {
     this.revision = revision;
-    this.stateKey = `specify-review:${location.search}`;
-    const saved = sessionStorage.getItem(this.stateKey);
+    const saved = sessionStorage.getItem(this.stateKeyFor());
     if (saved) {
       // 恢复同一页面的展开项和阅读位置，再让连线按新布局重绘。
-      sessionStorage.removeItem(this.stateKey);
+      sessionStorage.removeItem(this.stateKeyFor());
       const { opened, x, y } = JSON.parse(saved);
       for (const detail of document.querySelectorAll("[data-review-details]")) {
         detail.open = opened.includes(detail.dataset.reviewDetails);
@@ -408,17 +407,28 @@ class ReviewRefresh {
     window.setTimeout(() => this.check(), 1500);
   }
 
+  /** 按查询参数保存展开项和滚动位置，供自动刷新与主动写入复用。 */
+  stateKeyFor(search = location.search) {
+    return `specify-review:${search}`;
+  }
+
+  /** 记录当前阅读状态，下一步整页刷新后由构造函数恢复。 */
+  saveState(search = location.search) {
+    const opened = [...document.querySelectorAll("[data-review-details][open]")]
+      .map((detail) => detail.dataset.reviewDetails);
+    sessionStorage.setItem(
+      this.stateKeyFor(search),
+      JSON.stringify({ opened, x: window.scrollX, y: window.scrollY }),
+    );
+  }
+
   /** 有文件改动时刷新本页，避免后台页签持续请求。 */
   async check() {
     try {
       if (!document.hidden) {
         const response = await fetch("/revision");
         if (response.ok && await response.text() !== this.revision) {
-          const opened = [...document.querySelectorAll("[data-review-details][open]")]
-            .map((detail) => detail.dataset.reviewDetails);
-          sessionStorage.setItem(this.stateKey, JSON.stringify({
-            opened, x: window.scrollX, y: window.scrollY,
-          }));
+          this.saveState();
           location.reload();
           return;
         }
@@ -430,5 +440,189 @@ class ReviewRefresh {
   }
 }
 
+class PriorityEditor {
+  /**
+   * 管理优先级菜单：徽章点击、条目右键、键盘选择、写入和失败弹窗。
+   * @param {HTMLElement} menu
+   * @param {HTMLDialogElement} dialog
+   * @param {(search?: string) => void} saveState
+   */
+  constructor(menu, dialog, saveState) {
+    this.menu = menu;
+    this.dialog = dialog;
+    this.errorMessage = dialog.querySelector("[data-action-error-message]");
+    this.options = [...menu.querySelectorAll("[data-priority-option]")];
+    this.saveState = saveState;
+    this.change = null;
+    this.priority = null;
+    this.opener = null;
+
+    // 菜单项的选择和键盘移动都留在菜单内部处理。
+    menu.addEventListener("click", (event) => {
+      const option = event.target.closest("[data-priority-option]");
+      if (option) this.choose(option.dataset.priorityOption);
+    });
+    menu.addEventListener("keydown", (event) => this.onKeydown(event));
+
+    // 同一个委托同时处理“打开菜单”和“点击外部关闭”，避免同一次点击立即收起。
+    document.addEventListener("click", (event) => {
+      const badge = event.target.closest("[data-change-priority]");
+      if (badge) {
+        const box = badge.getBoundingClientRect();
+        this.open(badge, box.left, box.bottom);
+        return;
+      }
+      if (!this.menu.hidden && !this.menu.contains(event.target)) this.close();
+    });
+
+    // 右键只接管 change 条目；已归档条目没有按钮，保留原生菜单。
+    document.addEventListener("contextmenu", (event) => {
+      const item = event.target.closest("[data-change-item]");
+      const badge = item?.querySelector("[data-change-priority]");
+      if (!badge) return;
+      event.preventDefault();
+      this.open(badge, event.clientX, event.clientY);
+    });
+
+    window.addEventListener("scroll", () => this.close(), true);
+    window.addEventListener("resize", () => this.close());
+  }
+
+  /** 打开菜单并标出当前档位，锚点可以是徽章，也可以是右键位置。 */
+  open(opener, x, y) {
+    this.close();
+    this.change = opener.dataset.changePriority;
+    this.priority = opener.dataset.priority;
+    this.opener = opener;
+    for (const option of this.options) {
+      option.setAttribute(
+        "aria-checked",
+        String(option.dataset.priorityOption === this.priority),
+      );
+    }
+    this.menu.hidden = false;
+    opener.setAttribute("aria-expanded", "true");
+    this.position(x, y);
+    const current = this.options.find(
+      (option) => option.dataset.priorityOption === this.priority,
+    );
+    (current || this.options[0])?.focus({preventScroll: true});
+  }
+
+  /** 按视口边缘修正菜单位置，避免贴边溢出。 */
+  position(x, y) {
+    const box = this.menu.getBoundingClientRect();
+    const left = Math.max(8, Math.min(x, innerWidth - box.width - 8));
+    const top = y + box.height + 8 > innerHeight
+      ? Math.max(8, y - box.height - 12)
+      : y + 6;
+    this.menu.style.left = `${left}px`;
+    this.menu.style.top = `${top}px`;
+  }
+
+  /** 关闭菜单并把焦点还给打开它的徽章。 */
+  close() {
+    if (this.menu.hidden) return;
+    this.menu.hidden = true;
+    this.opener?.setAttribute("aria-expanded", "false");
+    this.opener = null;
+  }
+
+  /** Escape 关闭；上下键在当前档位附近循环移动。 */
+  onKeydown(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      const opener = this.opener;
+      this.close();
+      opener?.focus();
+      return;
+    }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const index = this.options.indexOf(document.activeElement);
+    let next = 0;
+    if (event.key === "End") next = this.options.length - 1;
+    else if (event.key === "ArrowDown") next = (index + 1) % this.options.length;
+    else if (event.key === "ArrowUp") {
+      next = index <= 0 ? this.options.length - 1 : index - 1;
+    }
+    this.options[next].focus();
+  }
+
+  /** 提交一次调整：成功刷新页面，失败弹窗展示服务端原因。 */
+  async choose(priority) {
+    const change = this.change;
+    if (!change) return;
+    const opener = this.opener;
+    this.setBusy(true);
+    try {
+      const response = await fetch("/change/priority", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ change, priority }),
+      });
+      if (!response.ok) throw new Error(await this.readError(response));
+      const search = this.targetSearch(change, priority);
+      const target = `/${search}`;
+      this.saveState(search);
+      this.close();
+      if (target === location.pathname + location.search) location.reload();
+      else location.assign(target);
+    } catch (error) {
+      this.close();
+      this.showError(error.message);
+      opener?.focus();
+    } finally {
+      this.setBusy(false);
+    }
+  }
+
+  /** 成功后的查询串：不再满足筛选时去掉 priority，保证结果仍然可见。 */
+  targetSearch(change, priority) {
+    const params = new URLSearchParams(location.search);
+    const cutoff = params.get("priority");
+    const order = ["P0", "P1", "P2", "P3", "P4"];
+    if (cutoff && order.indexOf(priority) > order.indexOf(cutoff)) {
+      params.delete("priority");
+    }
+    params.set("change", change);
+    return `?${params.toString()}`;
+  }
+
+  /** 优先读取 JSON 的 error 字段，回退到状态码，避免弹窗空白。 */
+  async readError(response) {
+    try {
+      const payload = await response.json();
+      if (payload && typeof payload.error === "string") return payload.error;
+    } catch {
+      // 非 JSON 响应按状态码提示。
+    }
+    return `调整失败（HTTP ${response.status}）。`;
+  }
+
+  /** 用原生弹窗展示拒绝原因，页面状态和阅读位置保持不变。 */
+  showError(message) {
+    this.errorMessage.textContent = message;
+    if (!this.dialog.open) this.dialog.showModal();
+  }
+
+  /** 请求期间禁用选项，避免重复提交。 */
+  setBusy(busy) {
+    this.menu.setAttribute("aria-busy", String(busy));
+    for (const option of this.options) option.disabled = busy;
+  }
+}
+
 const revision = document.querySelector('meta[name="specify-revision"]').content;
-if (revision) new ReviewRefresh(revision);
+const reviewRefresh = revision ? new ReviewRefresh(revision) : null;
+
+const priorityMenu = document.querySelector("[data-priority-menu]");
+const priorityDialog = document.querySelector("[data-action-error]");
+if (priorityMenu && priorityDialog) {
+  new PriorityEditor(
+    priorityMenu,
+    priorityDialog,
+    (search) => reviewRefresh?.saveState(search),
+  );
+}

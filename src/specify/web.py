@@ -1,4 +1,7 @@
-"""本地只读 Review 页面：`specify --root example_specs web`。"""
+"""本地 Review 页面：`specify --root example_specs web`。
+
+页面只读取项目文件，唯一的写入口是调整 change 优先级。
+"""
 
 from __future__ import annotations
 
@@ -8,6 +11,7 @@ from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from difflib import unified_diff
+from functools import cache
 from hashlib import sha256
 from html import escape
 from html.parser import HTMLParser
@@ -15,7 +19,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.resources import files
 from itertools import groupby
-from json import dumps
+from json import dumps, loads
 from pathlib import Path
 from threading import Thread
 from urllib.parse import parse_qs, urlencode
@@ -42,6 +46,7 @@ from .parse.delta import parse_delta_file
 from .parse.spec import parse_spec_file
 from .parse.tasks import parse_tasks_file
 from .paths import RepoPaths, scan_changes, validate_id
+from .priority import ArchivedChange, ChangeNotFound, set_change_priority
 from .references import ContractLinks, reference_markdown
 from .spec_metadata import SpecMetadata
 from .validate.changes import read_metadata
@@ -55,6 +60,8 @@ CONTRACT_ACTIONS = {
 }
 READ_ERRORS = (OSError, UnicodeError, SpecifyError)
 DIAGRAM_LANGUAGES = {"pele", "mermaid"}
+PRIORITY_ROUTE = "/change/priority"
+MAX_REQUEST_BYTES = 4096
 SEARCH_ICON = (
     '<svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true" focusable="false">'
     '<circle cx="6.5" cy="6.5" r="4.5" fill="none" stroke="currentColor" stroke-width="1.6"/>'
@@ -338,11 +345,14 @@ class ReviewPage:
         if searching:
             sidebar = self.search_sidebar(state, matches, selected)
         else:
+            # change 条目自带优先级按钮，spec 条目仍用普通链接。
             sidebar = filter_control + "".join(
                 f"<h2>{escape(group)}</h2><ul>"
                 + "".join(
-                    f"<li>{link(tab, key, label, key == selected, priority, cutoff)}</li>"
-                    for _, key, label, priority in items
+                    change_item(self.changes[key], key == selected, cutoff)
+                    if tab == "change"
+                    else f"<li>{link(tab, key, label, key == selected, cutoff)}</li>"
+                    for _, key, label, _ in items
                 )
                 + "</ul>"
                 for group, items in groupby(groups, key=lambda item: item[0])
@@ -381,6 +391,8 @@ class ReviewPage:
             else f'<nav class="sidebar" aria-label="项目列表">{sidebar}</nav>'
         )
         layout = "graph-layout" if tab == "graph" else "layout"
+        # 优先级菜单和错误弹窗只在 change 视图出现，其他视图没有写入口。
+        actions = priority_actions() if tab == "change" else ""
         return f"""<!doctype html>
 <html lang="zh-CN">
 <head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
@@ -389,13 +401,13 @@ class ReviewPage:
 {script}<script src="/review.js" defer></script></head>
 <body><a class="skip" href="#review">跳到详情</a>
 <header><div class="frame"><h1>Specify <small>Review</small></h1>
-<p>{escape(self.paths.root.name)} <span class="pill">本地只读</span></p>
+<p>{escape(self.paths.root.name)} <span class="pill">本地 · 可调优先级</span></p>
 <div class="header-bar"><nav aria-label="视图">{link("spec", "", f"正式 Spec ({len(self.specs)})", tab == "spec")}
 {link("change", "", f"Changes ({len(self.changes)})", tab == "change", cutoff=cutoff)}
 {link("graph", "", "Spec 图", tab == "graph")}</nav>
 {findbar}</div></div></header>
 <div class="frame {layout}">{navigation}
-<main id="review">{detail}</main></div></body></html>"""
+<main id="review">{detail}</main></div>{actions}</body></html>"""
 
     def spec_graph(self) -> str:
         """向全局关系图传入正式 Spec 节点与跨 Spec 引用。"""
@@ -1197,20 +1209,71 @@ def link(
     key: str,
     label: str,
     selected: bool = False,
-    priority: str | None = None,
     cutoff: str = "",
 ) -> str:
-    """生成站内链接，保留筛选并为 change 标记优先级。"""
+    """生成站内链接，保留优先级筛选条件。"""
 
     current = ' aria-current="page"' if selected else ""
     params = {tab: key}
     if cutoff:
         params["priority"] = cutoff
     url = escape(urlencode(params))
-    if priority is not None:
-        badge = f'<span class="priority-badge {priority.lower()}">{priority}</span>'
-        return f'<a class="change-link" href="/?{url}"{current}>{badge}<span>{escape(label)}</span></a>'
     return f'<a href="/?{url}"{current}>{escape(label)}</a>'
+
+
+def change_item(change: Change, selected: bool, cutoff: str) -> str:
+    """渲染 change 条目：链接负责导航，徽章按钮负责调整优先级。
+
+    徽章从链接内部拆出来，既能用 Tab 聚焦，也避免交互元素嵌套在 `<a>` 里。
+    已归档的 change 只显示不可点击的标记，保持“归档即冻结”的现有语义。
+    """
+
+    current = ' aria-current="page"' if selected else ""
+    params = {"change": change.id}
+    if cutoff:
+        params["priority"] = cutoff
+    url = escape(urlencode(params))
+    priority = change.priority
+    if change.status == "archived":
+        badge = (
+            f'<span class="priority-badge {priority.lower()}" '
+            f'aria-label="已归档，优先级 {priority}">{priority}</span>'
+        )
+    else:
+        badge = (
+            f'<button class="priority-badge {priority.lower()}" type="button" '
+            f'data-change-priority="{escape(change.id)}" data-priority="{priority}" '
+            'aria-haspopup="menu" aria-expanded="false" '
+            f'aria-label="{escape(change.id)} 的优先级 {priority}，可调整">{priority}</button>'
+        )
+    return (
+        f'<li class="change-item" data-change-item="{escape(change.id)}" '
+        f'data-change-status="{escape(change.status)}">{badge}'
+        f'<a class="change-link" href="/?{url}"{current}>{escape(change.id)}</a></li>'
+    )
+
+
+def priority_actions() -> str:
+    """渲染单例优先级菜单和写入失败弹窗，供左栏条目共用。"""
+
+    options = "".join(
+        f'<button type="button" role="menuitemradio" aria-checked="false" '
+        f'data-priority-option="{priority}" aria-label="设为 {priority}">'
+        f'<span class="priority-badge {priority.lower()}">{priority}</span></button>'
+        for priority in CHANGE_PRIORITIES
+    )
+    return (
+        '<div class="priority-menu" role="menu" aria-label="调整优先级" '
+        "data-priority-menu hidden>"
+        '<p class="priority-menu-title">调整优先级</p>'
+        f"{options}</div>"
+        '<dialog class="action-dialog" data-action-error '
+        'aria-labelledby="action-error-title">'
+        '<h3 id="action-error-title">无法调整优先级</h3>'
+        "<p data-action-error-message></p>"
+        '<form method="dialog"><button class="action-close">关闭</button></form>'
+        "</dialog>"
+    )
 
 
 def notice(value: object) -> str:
@@ -1289,12 +1352,12 @@ def project_revision(paths: RepoPaths) -> str:
     return digest.hexdigest()
 
 
-def serve_review(paths: RepoPaths, announce: Callable[[str], None]) -> None:
-    """只监听本机临时端口，打开默认浏览器；Ctrl+C 结束服务。"""
+@cache
+def review_assets() -> dict[str, tuple[str, str]]:
+    """显式列出可访问的打包资源，不从请求路径读取项目文件。"""
 
-    # 显式列出可访问的打包资源，不从请求路径读取项目文件。
     assets = files("specify").joinpath("assets")
-    static = {
+    return {
         route: (assets.joinpath(route[1:]).read_text(encoding="utf-8"), media_type)
         for route, media_type in {
             "/review.css": "text/css",
@@ -1305,61 +1368,209 @@ def serve_review(paths: RepoPaths, announce: Callable[[str], None]) -> None:
         }.items()
     }
 
-    class Handler(BaseHTTPRequestHandler):
-        """只提供渲染好的 Review 和打包资源，不提供文件服务器。"""
 
-        def do_GET(self) -> None:
-            """拒绝非本地 Host，避免外部站点通过 DNS 重绑定读取项目。"""
+class ReviewRequestError(Exception):
+    """携带 HTTP 状态码的请求错误，用于把被拒绝的写入转成页面可读提示。"""
 
-            if self.headers.get_all("Host") != [authority]:
-                self.send_error(HTTPStatus.FORBIDDEN)
-                return
-            route, _, query = self.path.partition("?")
-            if route == "/":
-                try:
-                    revision = project_revision(paths)
-                    status, body = ReviewPage(paths).render(
-                        parse_qs(query, keep_blank_values=True), revision
-                    )
-                except READ_ERRORS as error:
-                    status, body = HTTPStatus.INTERNAL_SERVER_ERROR, str(error)
-                    self.respond(status, body, "text/plain")
-                    return
-                self.respond(status, body, "text/html")
-            elif route == "/revision":
-                self.respond(HTTPStatus.OK, project_revision(paths), "text/plain")
-            elif route in static:
-                self.respond(HTTPStatus.OK, *static[route])
-            else:
-                self.send_error(HTTPStatus.NOT_FOUND)
+    def __init__(self, status: HTTPStatus, message: str):
+        """保存状态码和已经面向用户的错误文本。"""
 
-        def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
-            """定时探测不占据终端日志，正常页面请求照常记录。"""
+        super().__init__(message)
+        self.status = status
+        self.message = message
 
-            if self.path != "/revision" or code != HTTPStatus.OK:
-                super().log_request(code, size)
 
-        def respond(self, status: HTTPStatus, body: str, media_type: str) -> None:
-            """只允许同源静态资源，禁止内联脚本、跨站嵌入和缓存。"""
+class ReviewHandler(BaseHTTPRequestHandler):
+    """提供渲染好的 Review、打包资源和唯一的优先级写接口。"""
 
-            encoded = body.encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", f"{media_type}; charset=utf-8")
-            self.send_header("Content-Length", str(len(encoded)))
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Referrer-Policy", "no-referrer")
-            self.send_header("X-Content-Type-Options", "nosniff")
-            # Pele 的 SVG 使用内联 style 属性描述布局；脚本仍只允许本站资源。
-            self.send_header(
-                "Content-Security-Policy",
-                "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+    server: ReviewServer
+
+    def do_GET(self) -> None:
+        """拒绝非本地 Host，避免外部站点通过 DNS 重绑定读取项目。"""
+
+        if not self.host_is_local():
+            return
+        route, _, query = self.path.partition("?")
+        if route == PRIORITY_ROUTE:
+            # 写地址只接受 POST，避免误用查询参数触发写入。
+            self.respond(
+                HTTPStatus.METHOD_NOT_ALLOWED,
+                "该地址只接受 POST。",
+                "text/plain",
+                {"Allow": "POST"},
             )
-            self.end_headers()
-            self.wfile.write(encoded)
+            return
+        if route == "/":
+            try:
+                revision = project_revision(self.server.paths)
+                status, body = ReviewPage(self.server.paths).render(
+                    parse_qs(query, keep_blank_values=True), revision
+                )
+            except READ_ERRORS as error:
+                self.respond(HTTPStatus.INTERNAL_SERVER_ERROR, str(error), "text/plain")
+                return
+            self.respond(status, body, "text/html")
+        elif route == "/revision":
+            self.respond(
+                HTTPStatus.OK, project_revision(self.server.paths), "text/plain"
+            )
+        elif route in review_assets():
+            self.respond(HTTPStatus.OK, *review_assets()[route])
+        else:
+            self.respond(HTTPStatus.NOT_FOUND, "找不到该地址。", "text/plain")
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
-        authority = f"127.0.0.1:{server.server_port}"
-        url = f"http://{authority}/"
+    def do_POST(self) -> None:
+        """只接受本机 JSON 请求，把服务端拒绝原因原样交给页面弹窗。"""
+
+        if not self.host_is_local():
+            return
+        if self.path.partition("?")[0] != PRIORITY_ROUTE:
+            self.respond_json(HTTPStatus.NOT_FOUND, "未知的写入地址。")
+            return
+        try:
+            # 先做请求形态校验，再交给共用的优先级写入服务。
+            change_id, priority = self.read_priority_request()
+            set_change_priority(self.server.paths, change_id, priority)
+        except ReviewRequestError as error:
+            self.respond_json(error.status, error.message)
+            return
+        except ChangeNotFound as error:
+            self.respond_json(HTTPStatus.NOT_FOUND, str(error))
+            return
+        except ArchivedChange as error:
+            self.respond_json(HTTPStatus.CONFLICT, str(error))
+            return
+        except SpecifyError as error:
+            # 元数据损坏等可预期问题保留原文，便于用户直接定位坏草稿。
+            self.respond_json(HTTPStatus.BAD_REQUEST, str(error))
+            return
+        except OSError as error:
+            # 文件权限或磁盘错误：只回显原因，不把绝对路径带到页面。
+            self.respond_json(
+                HTTPStatus.INTERNAL_SERVER_ERROR,
+                f"写入失败：{error.strerror or '未知原因'}",
+            )
+            return
+        self.respond_empty(HTTPStatus.NO_CONTENT)
+
+    def read_priority_request(self) -> tuple[str, str]:
+        """读取并校验 JSON 请求体，拒绝表单编码、空负载和超大负载。"""
+
+        media_type = (
+            self.headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
+        )
+        if media_type != "application/json":
+            raise ReviewRequestError(
+                HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "写请求必须使用 application/json。"
+            )
+        try:
+            length = int(self.headers.get("Content-Length", ""))
+        except ValueError as error:
+            raise ReviewRequestError(
+                HTTPStatus.LENGTH_REQUIRED, "缺少有效的 Content-Length。"
+            ) from error
+        if length <= 0 or length > MAX_REQUEST_BYTES:
+            raise ReviewRequestError(
+                HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "请求体为空或过大。"
+            )
+        try:
+            payload = loads(self.rfile.read(length))
+        except (UnicodeDecodeError, ValueError) as error:
+            raise ReviewRequestError(
+                HTTPStatus.BAD_REQUEST, "请求体不是有效 JSON。"
+            ) from error
+        if not isinstance(payload, dict):
+            raise ReviewRequestError(HTTPStatus.BAD_REQUEST, "请求体必须是 JSON 对象。")
+        change_id = payload.get("change")
+        priority = payload.get("priority")
+        if not isinstance(change_id, str) or not validate_id(change_id):
+            raise ReviewRequestError(
+                HTTPStatus.BAD_REQUEST, "change 必须是合法的 kebab-case ID。"
+            )
+        if not isinstance(priority, str) or priority not in CHANGE_PRIORITIES:
+            raise ReviewRequestError(
+                HTTPStatus.BAD_REQUEST,
+                f"priority 必须是 {', '.join(CHANGE_PRIORITIES)} 之一。",
+            )
+        return change_id, priority
+
+    def host_is_local(self) -> bool:
+        """只接受本机 Host，拒绝 DNS 重绑定和跨站请求。"""
+
+        if self.headers.get_all("Host") == [f"127.0.0.1:{self.server.server_port}"]:
+            return True
+        self.respond(HTTPStatus.FORBIDDEN, "拒绝非本地请求。", "text/plain")
+        return False
+
+    def log_request(self, code: int | str = "-", size: int | str = "-") -> None:
+        """定时探测不占据终端日志，正常页面请求照常记录。"""
+
+        if self.path != "/revision" or code != HTTPStatus.OK:
+            super().log_request(code, size)
+
+    def respond(
+        self,
+        status: HTTPStatus,
+        body: str,
+        media_type: str,
+        headers: dict[str, str] | None = None,
+    ) -> None:
+        """只允许同源静态资源，禁止内联脚本、跨站嵌入和缓存。"""
+
+        encoded = body.encode("utf-8")
+        self.start_response(status, {"Content-Type": f"{media_type}; charset=utf-8"})
+        self.send_header("Content-Length", str(len(encoded)))
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(encoded)
+
+    def respond_json(self, status: HTTPStatus, message: str) -> None:
+        """用稳定的 JSON 结构回传拒绝原因，页面只读 `error` 字段。"""
+
+        self.respond(
+            status, dumps({"error": message}, ensure_ascii=False), "application/json"
+        )
+
+    def respond_empty(self, status: HTTPStatus) -> None:
+        """成功写入没有正文，204 不携带 Content-Length。"""
+
+        self.start_response(status, None)
+        self.end_headers()
+
+    def start_response(
+        self, status: HTTPStatus, content_type: dict[str, str] | None
+    ) -> None:
+        """发送所有响应共用的安全头，避免各分支漏配。"""
+
+        self.send_response(status)
+        for name, value in (content_type or {}).items():
+            self.send_header(name, value)
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        # Pele 的 SVG 使用内联 style 属性描述布局；脚本仍只允许本站资源。
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+        )
+
+
+class ReviewServer(ThreadingHTTPServer):
+    """携带项目路径的本地服务，让请求处理器不依赖闭包也能测试。"""
+
+    def __init__(self, paths: RepoPaths, address: tuple[str, int] = ("127.0.0.1", 0)):
+        """在绑定端口前保存项目路径，随后用默认处理器接管请求。"""
+
+        self.paths = paths
+        super().__init__(address, ReviewHandler)
+
+
+def serve_review(paths: RepoPaths, announce: Callable[[str], None]) -> None:
+    """只监听本机临时端口，打开默认浏览器；Ctrl+C 结束服务。"""
+
+    with ReviewServer(paths) as server:
+        url = f"http://127.0.0.1:{server.server_port}/"
         announce(url)
         Thread(target=webbrowser.open, args=(url,), daemon=True).start()
         try:
