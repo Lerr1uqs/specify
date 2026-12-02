@@ -8,7 +8,9 @@ uv run specify --root example_specs list --spec --human
 uv run specify --root example_specs status --human
 ```
 
-第一条展示活跃 change 的状态、kind 和 tasks 进度。第二条展示六种正式 spec，包括用户能力、组件职责、业务需求、架构、规则和测试验收。第三条同时展示正式 spec 和未归档 change，包含 rejected。`list --spec` 默认输出缩进文本。`list` 和 `status` 默认输出 JSON。
+第一条展示活跃 change 的状态、kind 和 tasks 进度。第二条展示七种正式 spec，包括用户能力、组件职责、业务需求、架构、规则、场景和测试验收。第三条同时展示正式 spec 和未归档 change，包含 rejected。`list --spec` 默认输出缩进文本。`list` 和 `status` 默认输出 JSON。
+
+[`scenario:account-recovery`](spec/specs/scenario/account-recovery/spec.md) 展示三种场景约定。身份验证通过后支持重置密码，通知投递流程明确排除密码更新，过期凭证在写入新密码之前拒绝。
 
 [`test:account-recovery-acceptance`](spec/specs/test/account-recovery-acceptance/spec.md) 展示如何把必须通过的场景写成验收 Contract，并用 `@[type:spec-id:contract-id]` 关联正式规则和能力。在 Web 中悬停可预览目标，打开顶部「Spec 图」可查看验收 Spec 和关联规则、能力的连线。
 

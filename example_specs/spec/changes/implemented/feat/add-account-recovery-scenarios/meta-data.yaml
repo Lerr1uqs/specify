@@ -1,0 +1,16 @@
+id: add-account-recovery-scenarios
+title: Add Account Recovery Scenarios
+kind: feat
+priority: P2
+createdAt: '2026-12-03T01:05:29+08:00'
+updatedAt: '2026-12-03T01:05:42+08:00'
+affects:
+- type: scenario
+  id: account-recovery
+  change: create
+sync:
+  appliedAt: '2026-12-03T01:05:42+08:00'
+  deltaHashes:
+    scenario/account-recovery.md:
+      a480fb9869820ef286f47c4c0410ee801d09073e5f61f28c7be62bea95bd10ac
+  historyId: 5a7597fdc4844a2992720f02b65e3f4e

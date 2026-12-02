@@ -9,8 +9,12 @@ specTypes:
     template: template/capability.md
   component:
     label: 组件
-    description: 模块职责、边界、接口与依赖
+    description: 组件职责、边界、资源归属与对外协议
     template: template/component.md
+  scenario:
+    label: 场景
+    description: 项目支持、明确排除及必须尽早拒绝的场景
+    template: template/scenario.md
   architecture:
     label: 架构
     description: 系统、子系统和组件的结构关系

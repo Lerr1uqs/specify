@@ -29,8 +29,13 @@ DEFAULT_CONFIG: dict[str, Any] = {
         },
         "component": {
             "label": "组件",
-            "description": "模块职责、边界、接口与依赖",
+            "description": "组件职责、边界、资源归属与对外协议",
             "template": "template/component.md",
+        },
+        "scenario": {
+            "label": "场景",
+            "description": "项目支持、明确排除及必须尽早拒绝的场景",
+            "template": "template/scenario.md",
         },
         "architecture": {
             "label": "架构",
@@ -70,6 +75,12 @@ def initialize(root: Path, config_path: Path | None) -> RepoPaths:
     for status in STATUSES:
         (paths.changes / status).mkdir(parents=True, exist_ok=True)
     dump_yaml(paths.config, config)
+
+    # 安装 spec 的阅读入口，保留项目自己维护的设计说明。
+    guide = paths.spec / "AGENTS.md"
+    if not guide.exists():
+        source_guide = Path(__file__).parent / "assets" / "AGENTS.md"
+        atomic_write(guide, source_guide.read_text(encoding="utf-8"))
 
     # 初始化只创建空索引；索引内容始终由 index build 生成。
     if not paths.index.exists():

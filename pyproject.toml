@@ -23,6 +23,7 @@ where = ["src"]
 [tool.setuptools.package-data]
 specify = [
   "assets/*.yaml",
+  "assets/AGENTS.md",
   "assets/templates/*.md",
   "assets/review.css",
   "assets/review.js",

@@ -80,14 +80,14 @@ Web Review 只监听本机，除调整优先级外不写入项目。优先级按
 
 ## 创建和编写 spec
 
-配置中的每个 `specTypes` 可以通过 `template` 指定写作模板。默认提供 `requirement`、`capability`、`component`、`architecture`、`rule` 和 `test` 类型；新增功能使用 `feat` change kind，并通过 delta 更新相应的正式 spec。
+首次进入项目的 `spec/` 时先读 `spec/AGENTS.md`，再用 `spec/spec-index.md` 定位相关 Spec。配置中的每个 `specTypes` 可以通过 `template` 指定写作模板。默认提供 `requirement`、`capability`、`component`、`scenario`、`architecture`、`rule` 和 `test` 类型。
 
 ```bash
 cd ./my-project
 specify create requirement password-login
 ```
 
-命令会把配置引用的模板复制到 `spec/specs/<type>/<id>/spec.md`。需求模板示范 `WHEN / THEN / MUST / SHOULD / MAY` 等表述，组件模板介绍职责、边界和依赖，架构模板提供树形结构示例。模板提供写作指引；`validate` 检查 Markdown 与 Contract 结构，不会自动判定业务语义是否完整。
+命令会把配置引用的模板复制到 `spec/specs/<type>/<id>/spec.md`。组件模板引导作者写清职责、边界、资源归属和对外协议。模板提供写作指引，`validate` 检查 Markdown 与 Contract 结构。
 
 Contract 标题格式为 `## [<contract-id>] <标题>`。方括号中的 kebab-case ID 是稳定标识；类型、spec ID 和 Contract ID 组合成完整引用，例如 `capability:user-auth:password-login`。
 
@@ -97,9 +97,15 @@ Contract 标题格式为 `## [<contract-id>] <标题>`。方括号中的 kebab-c
 
 `test` 类型把每个必须通过的验收场景写成一条 Contract，记录关联 Contract、前置条件、验收步骤和可观察的通过标准。例如 `specify create test account-recovery-acceptance` 会生成验收模板。[查看示例](example_specs/spec/specs/test/account-recovery-acceptance/spec.md)
 
-已有项目可把下列条目加入 `spec/config.yaml` 的 `specTypes`，再从项目根运行 `specify init . --config spec/config.yaml`，补装缺失的内置模板并保留项目配置。
+`scenario` 类型明确项目支持、明确排除和必须尽早拒绝的场景。例如 `specify create scenario account-recovery` 会生成场景模板。
+
+已有项目可按需把下列条目加入 `spec/config.yaml` 的 `specTypes`，再从项目根运行 `specify init . --config spec/config.yaml`，补装缺失的内置模板和阅读入口并保留已有文件。
 
 ```yaml
+scenario:
+  label: 场景
+  description: 项目支持、明确排除及必须尽早拒绝的场景
+  template: template/scenario.md
 test:
   label: 测试验收
   description: 必须通过的验收场景、验证步骤和通过标准

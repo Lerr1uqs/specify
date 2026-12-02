@@ -85,6 +85,11 @@ def test_review_links_contracts_and_shows_global_graph() -> None:
     data = loads(unescape(payload[1]))
     assert set(data["nodes"]) == set(page.specs)
     assert data["edges"] == [
+        ["scenario:account-recovery", "architecture:identity-platform"],
+        ["scenario:account-recovery", "capability:account-recovery"],
+        ["scenario:account-recovery", "component:notification-service"],
+        ["scenario:account-recovery", "rule:recovery-policy"],
+        ["scenario:account-recovery", "test:account-recovery-acceptance"],
         ["test:account-recovery-acceptance", "capability:account-recovery"],
         ["test:account-recovery-acceptance", "rule:recovery-policy"],
     ]
